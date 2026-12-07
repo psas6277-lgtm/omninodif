@@ -1,0 +1,61 @@
+name: Build APK from zip
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Find zip and unzip it
+        run: |
+          Z=$(ls *.zip | head -1)
+          test -n "$Z" || { echo "::error::В корне репозитория нет zip-архива"; exit 1; }
+          rm -rf src && mkdir src && unzip -q "$Z" -d src
+          GRADLE_FILE=$(find src -name settings.gradle.kts | head -1)
+          test -n "$GRADLE_FILE" || { echo "::error::В архиве нет settings.gradle.kts"; exit 1; }
+          echo "DIR=$(dirname "$GRADLE_FILE")" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.5'
+
+      - name: Signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        run: |
+          mkdir -p ~/.android
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
+          else
+            keytool -genkey -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey \
+              -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Build release APK
+        run: cd "$DIR" && gradle --no-daemon :app:assembleRelease
+
+      - name: Rename APK
+        run: cp "$DIR/app/build/outputs/apk/release/app-release.apk" OmniNode.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OmniNode-apk
+          path: OmniNode.apk
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          files: OmniNode.apk
